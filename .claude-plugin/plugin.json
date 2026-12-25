@@ -1,6 +1,6 @@
 {
   "name": "engineering-test",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Requirement-based testing with client and environment checklists, targeted regressions, AI behavior evaluations, release gates and Git-isolated evidence.",
   "author": {
     "name": "antu58",

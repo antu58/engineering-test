@@ -1,0 +1,317 @@
+"""离线 CLI 回归：python3 -m unittest discover -s tests -v"""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SKILL = Path(__file__).resolve().parents[1] / "skills/engineering-test"
+SCRIPTS = SKILL / "scripts"
+RULES = "/tests/.runs/\ntests/**/.local/\n"
+INDEX = "tests/index.md"
+MODULE = "tests/auth/index.md"
+CHECK = "tests/auth/checklist.md"
+ENV = "tests/shared/environment.md"
+CLIENT = "tests/auth/checklists/web-desktop.md"
+PROD = "tests/environments/prod.md"
+
+
+class Project(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        # macOS 的 Python 可能在 HOME/Library 写缓存，不能让它污染 Git 工作树。
+        self.home = Path(tmp.name).resolve()
+        self.root = self.home / "project"
+        self.root.mkdir()
+        self.command("git", "init", "-q")
+
+    def command(self, *args, fail=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=str(self.home))
+        result = subprocess.run(args, cwd=self.root, env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output = result.stdout.strip()
+        self.assertNotIn("Traceback", output)
+        if fail is None:
+            self.assertEqual(result.returncode, 0, output)
+        else:
+            self.assertNotEqual(result.returncode, 0, output)
+            self.assertIn(fail, output)
+        return output
+
+    def runs(self, *args, fail=None):
+        return self.command(sys.executable, SCRIPTS / "runs.py", *args, fail=fail)
+
+    def validate(self, fail=None, strict=True):
+        flags = ["--strict"] if strict else []
+        return self.command(sys.executable, SCRIPTS / "validate_tests.py", *flags, fail=fail)
+
+    def put(self, name, text="", mode="w"):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open(mode, encoding="utf-8", newline="") as stream:
+            stream.write(text)
+        return path
+
+    def template(self, name, target):
+        self.put(target, (SKILL / "assets" / name).read_text(encoding="utf-8"))
+
+
+class Runs(Project):
+    def test_lifecycle_and_scoped_clean(self):
+        self.runs("init")
+        self.runs("verify")
+        first = Path(self.runs("start"))
+        second = Path(self.runs("start"))
+        self.assertNotEqual(first, second)
+        self.assertEqual(first.parent, self.root / "tests/.runs")
+        self.assertIn(f"active tests/.runs/{first.name}", self.runs("list"))
+        self.runs("clean", first.name, "--yes", fail="active")
+        self.runs("clean", "../", "--yes", fail="运行 ID")
+        self.runs("finish", first.name)
+        self.assertIn(f"finished tests/.runs/{first.name}", self.runs("list"))
+        self.assertIn("预览", self.runs("clean", first.name))
+        self.assertTrue(first.exists())
+        self.runs("clean", first.name, "--yes")
+        self.assertFalse(first.exists())
+        self.assertTrue(second.is_dir())
+        self.assertEqual(self.command("git", "status", "--porcelain"), "?? .gitignore")
+
+    def test_init_preserves_crlf_and_verify_is_read_only(self):
+        before = "# custom\r\n/tests/.runs/"
+        ignore = self.put(".gitignore", before)
+        self.runs("verify", fail="tests/**/.local/")
+        self.assertEqual(ignore.read_bytes(), before.encode())
+        self.runs("init")
+        self.runs("init")
+        self.assertEqual(ignore.read_bytes(), (before + "\r\ntests/**/.local/\r\n").encode())
+
+    def test_conflicting_rules(self):
+        self.put(".gitignore", RULES + "!/tests/.runs/\n")
+        self.runs("start", fail="忽略失效")
+        self.put(".gitignore", RULES)
+        self.put("tests/auth/.gitignore", "!.local/\n")
+        self.runs("verify", fail="tests/auth/.local/")
+        self.assertFalse((self.root / "tests/.runs").exists())
+
+    def test_reject_broad_ignore(self):
+        self.put(".gitignore", RULES + "/tests/\n")
+        self.runs("verify", fail="tests/index.md 被忽略")
+
+    def test_tracked_before_init_no_write(self):
+        self.put("tests/.runs/old/report")
+        self.command("git", "add", "tests")
+        self.runs("init", fail="Git 跟踪项")
+        self.assertFalse((self.root / ".gitignore").exists())
+
+    def test_symlink_guard(self):
+        target = self.put("other", "unchanged")
+        (self.root / ".gitignore").symlink_to(target)
+        self.runs("init", fail="独立普通文件")
+        self.assertEqual(target.read_text(), "unchanged")
+
+
+class Validation(Project):
+    def setUp(self):
+        super().setUp()
+        for source, target in (("TESTING.md", "TESTING.md"), ("tests-index.md", INDEX),
+                               ("shared-environment.md", ENV),
+                               ("module-index.md", MODULE), ("module-checklist.md", CHECK)):
+            self.template(source, target)
+        self.put(".gitignore", RULES)
+
+    def test_single_client_templates_and_all_layers(self):
+        self.validate()
+        self.put("tests/fixtures/example.json")
+        self.put("tests/auth/.local/large")
+        self.put("tests/auth/api/login.py")
+        self.put("tests/auth/ui/mobile/login.spec.ts")
+        self.put("tests/auth/e2e/smoke").chmod(0o755)
+        self.put("tests/auth/evals/grader.sh")
+        self.put(MODULE, "\n[接口](api/login.py) · `ui/mobile/login.spec.ts` · `e2e/smoke`\n", "a")
+        self.put(CHECK, "\n- [自动][all][local] `tests/auth/evals/grader.sh` 应拒绝越权操作。\n", "a")
+        self.assertIn("0 个错误，0 个警告", self.validate())
+
+    def test_installed_skill_and_fixture_contract(self):
+        skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        for doc in (skill, (self.root / ENV).read_text(encoding="utf-8")):
+            for term in ("禁止复制", "tests/shared/", "$SKILL_DIR/scripts/", "verify", "start", "finish"):
+                self.assertIn(term, doc)
+        for doc in (skill, (self.root / INDEX).read_text(encoding="utf-8")):
+            for term in ("tests/fixtures/", "只读", "tests/<模块>/fixtures/", "Trace-to-Test"):
+                self.assertIn(term, doc)
+        self.put("tests/fixtures/build/input.json")
+        self.put("tests/auth/fixtures/replay.json")
+        self.assertFalse((self.root / "tests/shared/runs.py").exists())
+        self.validate()
+
+    def test_monorepo_command_scope(self):
+        self.put("apps/web/src/login.spec.ts")
+        self.put("src/root.ts")
+        self.put(MODULE, "\n`npm --prefix apps/web test -- src/login.spec.ts` · `src/root.ts`\n"
+                 "```sh\npnpm --dir ./apps/web test src/login.spec.ts && node src/root.ts\n```\n", "a")
+        self.put(CHECK, "\n- [自动] `yarn --cwd 'apps/web' test src/login.spec.ts`\n"
+                 "- [自动] `(cd apps/web && npm test -- src/login.spec.ts)`\n", "a")
+        self.validate()
+        self.put("apps/web/tests/auth/api/missing.py")
+        self.put(MODULE, "\n`npm --prefix=apps/web test src/root.ts tests/auth/api/missing.py`\n", "a")
+        out = self.validate("脚本不存在：apps/web/src/root.ts")
+        self.assertIn("脚本不存在：tests/auth/api/missing.py", out)
+
+    def test_variable_paths_are_not_repository_paths(self):
+        self.put(ENV, '\n`python3 "$SKILL_DIR/scripts/runs.py" verify`\n'
+                 '`python3 "${SKILL_DIR:?}/scripts/validate_tests.py" --strict`\n'
+                 '[外部](${TOOLS}/scripts/other.py) · `$BIN/tools/more.sh`\n', 'a')
+        self.validate()
+        self.put(ENV, "`$BIN/tools/run.sh` · `tests/shared/missing.sh`\n", "a")
+        self.validate("脚本不存在：tests/shared/missing.sh")
+
+    def test_root_links_and_strict_warning(self):
+        self.put("TESTING.md", "[测试](tests/index.md)\n")
+        self.assertIn("1 个警告", self.validate(strict=False))
+        self.validate("1 个警告")
+        self.put("TESTING.md", "仅文字 tests/index.md\n")
+        self.validate("缺少到 tests/index.md", strict=False)
+        self.put(INDEX, "[伪回链](https://example.invalid/TESTING.md)")
+        self.validate("缺少到 TESTING.md")
+
+    def test_missing_files_and_modules(self):
+        self.put("tests/chat/index.md")
+        self.put(INDEX, "\n[不存在](ghost/index.md)\n", "a")
+        (self.root / CHECK).unlink()
+        out = self.validate("未登记 tests/chat/index.md")
+        for name in ("tests/ghost/index.md", "tests/chat/checklist.md", CHECK):
+            self.assertIn(name, out)
+
+    def test_dead_links(self):
+        self.put(MODULE, "\n[脚本](api/missing.py)\n", "a")
+        self.put(CHECK, "\n- [自动] `python3 tests/auth/ui/dead.ts`\n", "a")
+        self.assertIn("tests/auth/api/missing.py", self.validate("脚本不存在：tests/auth/ui/dead.ts"))
+
+    def test_orphans_not_credited_by_comments_or_other_modules(self):
+        self.put("tests/auth/api/session.py")
+        self.put("tests/auth/e2e/go").chmod(0o755)
+        self.put("tests/chat/index.md", "`tests/auth/e2e/go`")
+        self.put("tests/chat/checklist.md", "- [人工必核] 核对消息。")
+        self.put(INDEX, "\n[聊天](chat/index.md) [清单](chat/checklist.md)\n", "a")
+        out = self.validate("孤儿脚本：tests/auth/api/session.py")
+        self.assertIn("孤儿脚本：tests/auth/e2e/go", out)
+
+    def test_helper_conventions_and_direct_sibling_imports(self):
+        directory = "tests/auth/api/"
+        for name in ("__init__.py", "common.py", "user.fixture.ts", "shared/helper.py", "fixtures/data.js",
+                     "helpers.py", "client.ts", "mock.cjs", "setup.js"):
+            self.put(directory + name)
+        self.put(directory + "entry.py", "from .helpers import make_user\n# import unused\n")
+        self.put(directory + "entry.ts", "import { login } from './client';\n"
+                 "const mock = require('./mock.cjs');\nimport './setup.js';\n")
+        self.put(MODULE, "\n`api/entry.py` · `api/entry.ts`\n", "a")
+        self.validate()
+        self.put(directory + "unused.py")
+        self.put(directory + "common.spec.ts")
+        out = self.validate("孤儿脚本：tests/auth/api/unused.py")
+        self.assertIn("孤儿脚本：tests/auth/api/common.spec.ts", out)
+        self.put(MODULE, "\n`api/common.spec.ts` · `api/unused.py`\n", "a")
+        self.validate()
+
+    def test_shared_direct_scripts_need_public_reference(self):
+        for name in ("__init__.py", "README.md", "types.d.ts", "metadata.json", "lib/helper.py"):
+            self.put("tests/shared/" + name)
+        self.put("tests/shared/probe.py")
+        self.put("tests/shared/smoke.sh")
+        self.put(MODULE, "\n`tests/shared/probe.py`\n", "a")
+        self.assertIn("0 个错误，2 个警告", self.validate(strict=False))
+        self.validate("未登记公共脚本：tests/shared/probe.py")
+        self.put(ENV, "\n[探针](probe.py)\n", "a")
+        self.put(INDEX, "\n`shared/smoke.sh`\n", "a")
+        self.validate()
+
+    def test_fenced_commands_and_private_tree(self):
+        self.put("tests/auth/api/session.py")
+        self.put("tests/auth/api/.local/private.py")
+        self.put(MODULE, "\n```sh\npython3 tests/auth/api/session.py\n```\n", "a")
+        self.validate()
+        self.put(MODULE, "\n```sh\npython3 tests/auth/api/gone.py\n```\n", "a")
+        self.validate("脚本不存在：tests/auth/api/gone.py")
+
+    def test_invalid_directory_column(self):
+        self.put(INDEX, "\n| `missing/` | 未建模块 | 无 | 无 |\n", "a")
+        self.validate("模块目录不存在：tests/missing/")
+
+    def test_checklist_coverage(self):
+        self.put(CHECK, "- [ ] 无覆盖标记\n1. [未知] 未知\n* [自动] 无入口\n- [自动][人工必核] 冲突\n")
+        out = self.validate("原生选择器")
+        self.assertEqual(out.count("覆盖标记"), 3)
+        self.put(CHECK, "# 只有标题\n")
+        self.validate("缺少测试清单条目")
+
+    def test_review_entry_and_background_table(self):
+        self.put("tests/auth/ui/capture.ts")
+        self.put(CHECK, "说明段落。\n\n| 前置 | 边界 |\n| --- | --- |\n| 沙箱 | 只读 |\n\n"
+                 "- [实拍复核][web] `login screenshot` 核图。\n"
+                 "- [实拍复核] `capture --out page.png` 核图。\n"
+                 "- [实拍复核] [采集](ui/capture.ts) 逐张核对。\n")
+        self.validate()
+        self.put(CHECK, "- [实拍复核] 核对登录页。\n- [实拍复核] [说明](index.md)\n"
+                 "- [实拍复核] 对比 `login.png`\n- 前置无标记\n", "a")
+        out = self.validate("覆盖标记")
+        self.assertEqual(out.count("缺采集入口"), 3)
+
+    def test_client_requires_module_backlink(self):
+        self.put(MODULE, "\n[桌面](checklists/web-desktop.md)\n", "a")
+        self.put(CLIENT, "[总索引](../../index.md)\n- [人工必核] 核对窗口。\n")
+        self.validate(f"{CLIENT}：缺少回链 {MODULE}")
+        self.put(CLIENT, "\n[模块](../index.md#clients)\n", "a")
+        self.validate()
+
+    def test_local_missing_or_negated(self):
+        self.put(".gitignore", "/tests/.runs/\n")
+        self.validate("tests/**/.local/")
+        self.runs("init")
+        self.put("tests/auth/.gitignore", "!.local/\n")
+        self.validate("忽略失效")
+
+    def test_forced_add(self):
+        for name in ("tests/auth/.local/example", "tests/auth/sub/.local/file", "tests/.runs/run/log"):
+            with self.subTest(name=name):
+                path = self.put(name)
+                self.command("git", "add", "-f", name)
+                self.runs("verify", fail="Git 跟踪项")
+                self.validate("Git 跟踪项")
+                self.assertEqual(self.command("git", "ls-files"), name)
+                self.command("git", "rm", "--cached", "-q", name)
+                self.assertTrue(path.exists())
+
+    def test_split_clients_with_and_without_common(self):
+        self.template("client-checklist.md", CLIENT)
+        self.validate(f"{MODULE}：未登记 {CLIENT}")
+        self.put(MODULE, "\n[桌面](checklists/web-desktop.md) [手机](checklists/ios.md)\n", "a")
+        self.put("tests/auth/checklists/ios.md", "[模块](../index.md)\n- [自动] [脚本](../ui/ios.ts)\n")
+        self.put("tests/auth/ui/ios.ts")
+        self.validate()
+        (self.root / CHECK).unlink()
+        for doc, link in ((MODULE, "index.md#clients"), (INDEX, "auth/index.md#clients")):
+            content = (self.root / doc).read_text(encoding="utf-8")
+            self.put(doc, content.replace("auth/checklist.md" if doc == INDEX else "checklist.md", link))
+        self.validate()
+        self.put(CLIENT, "- [自动] `../ui/dead.ts`\n- 缺标记\n")
+        self.assertIn("覆盖标记", self.validate("tests/auth/ui/dead.ts"))
+
+    def test_environment_registration_markers_and_dead_links(self):
+        self.template("environment-checklist.md", PROD)
+        self.validate(f"{INDEX}：未登记 {PROD}")
+        self.put(INDEX, "\n[生产](environments/prod.md) [联调](environments/dev.md)\n", "a")
+        self.validate("tests/environments/dev.md")
+        self.put("tests/environments/dev.md", "- [自动] `tests/shared/probe.py`\n- 无标记\n")
+        self.assertIn("覆盖标记", self.validate("脚本不存在：tests/shared/probe.py"))
+        self.put("tests/shared/probe.py")
+        self.put(ENV, "\n[探针](probe.py)\n", "a")
+        self.put("tests/environments/dev.md", "- [自动] `tests/shared/probe.py`\n")
+        self.validate()
+
+
+if __name__ == "__main__":
+    unittest.main()

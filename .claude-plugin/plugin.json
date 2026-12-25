@@ -1,0 +1,21 @@
+{
+  "name": "engineering-test",
+  "version": "2.0.0",
+  "description": "Requirement-based testing with client and environment checklists, targeted regressions, AI behavior evaluations, release gates and Git-isolated evidence.",
+  "author": {
+    "name": "antu58",
+    "url": "https://github.com/antu58"
+  },
+  "homepage": "https://github.com/antu58/engineering-test",
+  "repository": "https://github.com/antu58/engineering-test",
+  "license": "MIT",
+  "keywords": [
+    "testing",
+    "qa",
+    "regression",
+    "acceptance",
+    "test-selection",
+    "artifacts"
+  ],
+  "skills": "./skills/"
+}

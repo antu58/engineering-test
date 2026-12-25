@@ -43,9 +43,17 @@ $engineering-test 根据现有测试建立 TESTING.md 和 tests/index.md，先�
 $engineering-test 本次改了会话过期逻辑。查所有调用端，跑相关回归，逐端报告证据、阻塞项和未覆盖风险。
 ```
 
+获准初始化时，Agent 会检查项目根 `AGENTS.md`，缺失则新建，已有则仅补缺，不复制测试章程。标准指引如下：
+
+```md
+改需求、修 Bug、选测回归、更新测试清单或发版准出时，先加载 `engineering-test` Skill。
+按 `TESTING.md` → `tests/index.md` 定向执行，出 Bug 必扩清单。
+```
+
 **按需求分模块，模块内按技术分层。** [七份模板](skills/engineering-test/assets/) 以 `auth` 为例。以下是业务项目的目录，不是 Skill 的安装目录；按需创建，不必铺空目录。
 
 ```text
+AGENTS.md                       # Skill 触发条件和测试入口
 TESTING.md                      # 快检、合并、发版准出与清场规则
 tests/
 ├── index.md                    # OKF 风格总索引：需求、职责、清单、命令入口
@@ -77,7 +85,7 @@ runs verify
 python3 "$SKILL_DIR/scripts/validate_tests.py" --strict
 ```
 
-`verify` 检查 `/tests/.runs/` 和 `tests/**/.local/` 确实被忽略且无跟踪项。严格校验检查索引互链、模块登记、清单标记和脚本引用，警告也会失败。**校验通过不等于测试通过。** 校验成功后，按模块索引运行真实测试；如已有调度器管理记录，复用它的目录。
+`verify` 检查 `/tests/.runs/` 和 `tests/**/.local/` 确实被忽略且无跟踪项。校验器检查索引互链、模块登记、清单标记和脚本引用。项目根缺少 `AGENTS.md`，或正文未提及 `engineering-test`、未指向 `TESTING.md` 时会发出警告；`--strict` 下警告也会失败。**校验通过不等于测试通过。** 校验成功后，按模块索引运行真实测试；如已有调度器管理记录，复用它的目录。
 
 ```sh
 RUN_DIR=$(runs start) || exit 1
@@ -90,7 +98,7 @@ runs clean "${RUN_DIR##*/}"    # 仅预览；确认无人使用且获准后才�
 
 ## 验证本仓库
 
-在本仓库根目录运行 25 项离线 CLI 回归。用例在临时 Git 仓库中执行，覆盖模板、分端与环境登记、命令路径、覆盖标记、Git 隔离及记录生命周期。
+在本仓库根目录运行 28 项离线 CLI 回归。用例在临时 Git 仓库中执行，覆盖模板、分端与环境登记、命令路径、覆盖标记、Git 隔离及记录生命周期。
 
 ```sh
 python3 -m unittest discover -s tests -v

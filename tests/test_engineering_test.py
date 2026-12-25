@@ -122,6 +122,36 @@ class Validation(Project):
                                ("module-index.md", MODULE), ("module-checklist.md", CHECK)):
             self.template(source, target)
         self.put(".gitignore", RULES)
+        self.put("AGENTS.md", "改需求、修 Bug 或回归时先加载 `engineering-test`。\n"
+                 "按 `TESTING.md` → `tests/index.md` 定向执行，出 Bug 必扩清单。\n")
+
+    def test_agents_root_entry(self):
+        agents = self.root / "AGENTS.md"
+        agents.rename(self.root / "tests/AGENTS.md")
+        self.assertIn("警告：AGENTS.md", self.validate(strict=False))
+        self.validate("AGENTS.md")
+        self.assertFalse(agents.exists())
+        self.put("AGENTS.md", "先加载 $engineering-test，按[测试章程](./TESTING.md#流程)执行。")
+        self.assertIn("0 个错误，0 个警告", self.validate())
+
+    def test_agents_incomplete_or_example_only(self):
+        for content, missing in (
+            ("按 TESTING.md 执行。", "engineering-test"),
+            ("加载 engineering-test。", "TESTING.md"),
+            ("加载 engineering-test，见 [TESTING.md](docs/TESTING.md)。", "TESTING.md"),
+            ("<!-- engineering-test -->\n```md\nTESTING.md\n```", "engineering-test"),
+        ):
+            with self.subTest(content=content):
+                self.put("AGENTS.md", content)
+                self.assertIn("0 个错误，1 个警告", self.validate(strict=False))
+                self.assertIn("警告：AGENTS.md", self.validate(missing))
+
+    def test_agents_symlink_is_not_followed(self):
+        agents = self.root / "AGENTS.md"
+        target = agents.rename(self.root / "other.md")
+        agents.symlink_to(target)
+        self.assertIn("警告：AGENTS.md", self.validate(strict=False))
+        self.validate("软链")
 
     def test_single_client_templates_and_all_layers(self):
         self.validate()

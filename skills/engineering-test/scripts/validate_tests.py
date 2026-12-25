@@ -12,6 +12,7 @@ sys.dont_write_bytecode = True
 import runs
 
 TESTS = runs.TESTS
+AGENTS = Path("AGENTS.md")
 CHARTER = Path("TESTING.md")
 INDEX = TESTS / "index.md"
 ENV = TESTS / "shared/environment.md"
@@ -214,7 +215,27 @@ class Audit:
             for path in orphan_scripts(folder, refs):
                 self.errors.append(f"孤儿脚本：{path}；请在所属模块索引或清单中引用")
 
+    def agents(self):
+        if AGENTS.is_symlink() or not AGENTS.is_file():
+            self.warnings.append(f"{AGENTS}：项目根缺少普通文件或为软链；请补充 engineering-test 和 {CHARTER} 指引")
+            return
+        try:
+            text = AGENTS.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            self.warnings.append(f"{AGENTS}：无法读取测试指引：{exc}")
+            return
+        body = "\n".join(line for _, line, code in lines(text) if not code)
+        missing = []
+        if not re.search(r"(?<![\w-])engineering-test(?![\w-])", body, re.ASCII):
+            missing.append("加载 engineering-test")
+        # 接受裸文件名和相对链接；链接以目标为准，不把同名标签当作根章程。
+        if not re.search(r"(?<![\w./-])(?:\./)?TESTING\.md(?![\w/-]|\.\w)", LINK.sub(r"\1", body), re.ASCII):
+            missing.append(f"指向根 {CHARTER}")
+        if missing:
+            self.warnings.append(f"{AGENTS}：请在正文补充测试指引：{'、'.join(missing)}")
+
     def project(self):
+        self.agents()
         if INDEX not in self.document(CHARTER):
             self.errors.append(f"{CHARTER}：缺少到 {INDEX} 的相对链接")
         entries = self.document(INDEX)

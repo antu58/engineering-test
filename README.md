@@ -46,8 +46,8 @@ $engineering-test 本次改了会话过期逻辑。查所有调用端，跑相�
 获准初始化时，Agent 会检查项目根 `AGENTS.md`，缺失则新建，已有则仅补缺，不复制测试章程。标准指引如下：
 
 ```md
-改需求、修 Bug、选测回归、更新测试清单或发版准出时，先加载 `engineering-test` Skill。
-按 `TESTING.md` → `tests/index.md` 定向执行，出 Bug 必扩清单。
+开发新需求、改需求、修 Bug、选测回归、更新测试清单或发版准出时，先加载 `engineering-test` Skill。
+按 `TESTING.md` → `tests/index.md` 定向执行。开发开始时先更新清单与用例，再动业务代码；出 Bug 必扩清单。
 ```
 
 **按需求分模块，模块内按技术分层。** [七份模板](skills/engineering-test/assets/) 以 `auth` 为例。以下是业务项目的目录，不是 Skill 的安装目录；按需创建，不必铺空目录。

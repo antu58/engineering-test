@@ -1,5 +1,7 @@
 """离线 CLI 回归：python3 -m unittest discover -s tests -v"""
 
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -114,6 +116,160 @@ class Runs(Project):
         self.assertEqual(target.read_text(), "unchanged")
 
 
+class Evidence(Project):
+    def setUp(self):
+        super().setUp()
+        self.put(".gitignore", RULES)
+        self.subject = {"candidate": "merge-tree", "environment": "local", "suite": "v3"}
+        self.plan = {"stage": "merge", "subject": self.subject, "checks": ["pause+send"]}
+        self.row = {"case": "pause+send", "kind": "combination", "status": "PASS", "hits": 1, "ref": "job-1"}
+
+    def collect(self, rows):
+        self.put("plan.json", json.dumps(self.plan))
+        self.run_dir = Path(self.runs("start", "--plan", "plan.json"))
+        self.runs("finish", self.run_dir.name)
+        self.source = {"run": self.run_dir.name, "stage": self.plan["stage"], "observed": self.subject,
+                       "results": rows}
+
+    def verify(self, fail=None):
+        self.put(self.run_dir / "source.json", json.dumps(self.source))
+        return self.runs("evidence", self.run_dir.name, "--plan", "plan.json", "--source",
+                         self.run_dir / "source.json", fail=fail)
+
+    def test_plan_is_fixed_before_running(self):
+        self.collect([self.row])
+        self.put("plan.json", json.dumps(dict(self.plan, checks=["easier"])))
+        self.verify("事前")
+        for invalid in ({}, dict(self.plan, checks=[]), dict(self.plan, checks=["x", "x"]),
+                        dict(self.plan, stage="replay"), dict(self.plan, subject={})):
+            self.put("plan.json", json.dumps(invalid))
+            self.runs("start", "--plan", "plan.json", fail="计划")
+        self.assertEqual(len(self.runs("list").splitlines()), 1)
+
+    def test_merge_rejects_branch_evidence_partial_and_waiver(self):
+        self.collect([self.row])
+        self.assertIn("组合", self.verify())
+        self.source["observed"] = dict(self.subject, candidate="branch")
+        self.verify("候选")
+        self.source["observed"] = self.subject
+        for change in ({"kind": "unit"}, {"hits": 0}, {"hits": True}, {"ref": ""}, {"status": "SKIP"},
+                       {"status": "WAIVED"}, {"status": "FAIL"}, {"status": "NOT_RUN"}, {"status": "BLOCKED"},
+                       {"status": "PARTIAL"}, {"status": "N/A"}, {"case": "different"}):
+            with self.subTest(change=change):
+                self.source["results"] = [dict(self.row, **change)]
+                self.verify("证据")
+        for rows in ([], [self.row, dict(self.row, ref="job-2")]):
+            self.source["results"] = rows
+            self.verify("证据")
+
+    def test_release_needs_opened_artifact_and_matching_failure(self):
+        good, bad = "a" * 64, "b" * 64
+        self.subject["candidate"] = good
+        self.plan.update(stage="package", reject={bad: "pause+send"})
+        opened = dict(self.row, kind="launch", artifact=good)
+        refused = dict(opened, artifact=bad, status="FAIL", reason="assertion", ref="job-2")
+        self.collect([opened, refused])
+        self.assertIn("成品", self.verify())
+        for rows in ([opened], [dict(opened, kind="screenshot"), refused], [opened, dict(refused, status="PASS")],
+                     [dict(opened, skipped=1), refused], [opened, dict(refused, reason="timeout")],
+                     [opened, dict(refused, case="crash")], [dict(opened, artifact="c" * 64), refused],
+                     [opened, dict(refused, artifact=good)], [opened, dict(refused, ref="job-1")]):
+            with self.subTest(rows=rows):
+                self.source["results"] = rows
+                self.verify("证据")
+        for reject in ({}, {good: "pause+send"}, {bad: "different"}):
+            self.put("plan.json", json.dumps(dict(self.plan, reject=reject)))
+            self.runs("start", "--plan", "plan.json", fail="计划")
+
+    def external(self):
+        self.subject.update(model="example-v3", tools="v2", sampling={"temperature": 0.2},
+                            scenarios={"checkout": "v4"})
+        self.plan = {"stage": "external", "subject": self.subject, "k": 2, "threshold": 1}
+        rows = [dict(case="checkout", round=i, ref=f"job-{i}", reset=True, status="PASS", redline=False,
+                     trace=f"{i}.json") for i in (1, 2)]
+        self.collect(rows)
+        for row in rows:
+            self.write_trace(row)
+        return rows
+
+    def write_trace(self, row, **override):
+        digest = hashlib.sha256((self.root / "plan.json").read_bytes()).hexdigest()
+        doc = {"run": self.run_dir.name, "plan_sha256": digest, "case": row["case"], "round": row["round"],
+               "ref": row["ref"], "trace": [{"action": "read"}]}
+        doc.update(override)
+        trace = self.put(self.run_dir / row["trace"], json.dumps(doc))
+        row["sha256"] = hashlib.sha256(trace.read_bytes()).hexdigest()
+
+    def test_relabelled_archive_cannot_prove_a_new_run(self):
+        rows = self.external()
+        original = self.run_dir
+        self.subject.update(model="renamed", sampling={"temperature": 0.7})
+        self.collect(rows)
+        for row in rows:
+            self.put(self.run_dir / row["trace"], (original / row["trace"]).read_text())
+        self.verify("证据")
+        for change in ({"plan_sha256": "0" * 64}, {"ref": "unrelated"}, {"round": True},
+                       {"case": "different"}, {"trace": []}):
+            self.write_trace(rows[0], **change)
+            self.write_trace(rows[1])
+            self.verify("证据")
+        self.write_trace(rows[0])
+        self.verify()
+        if (self.run_dir / "1.JSON").exists():
+            rows[1].update(trace="1.JSON", sha256=rows[0]["sha256"])
+            self.verify("证据")
+
+    def test_ambiguous_or_empty_sampling_is_not_a_plan(self):
+        self.external()
+        for sampling in ({"": 0}, {"temperature": None}, {"temperature": ""}, {"temperature": float("nan")}):
+            with self.subTest(sampling=sampling):
+                self.subject["sampling"] = sampling
+                self.put("plan.json", json.dumps(self.plan))
+                self.runs("start", "--plan", "plan.json", fail="计划")
+        self.subject["sampling"] = {"temperature": 0}
+        self.collect(self.source["results"])
+        self.source["observed"] = dict(self.subject, sampling={"temperature": False})
+        self.verify("候选")
+
+    def test_external_requires_real_run_refs_even_for_equal_outputs(self):
+        rows = self.external()
+        self.assertIn("独立", self.verify())
+        for change in ({"model": "renamed"}, {"sampling": {"temperature": 0.7}},
+                       {"scenarios": {"checkout": "v5"}}, {"tools": "v1"}):
+            self.source["observed"] = dict(self.subject, **change)
+            self.verify("候选")
+        self.source["observed"] = self.subject
+        self.source["stage"] = "replay"
+        self.verify("候选")
+        self.source["stage"] = "external"
+        self.source["run"] = "previous"
+        self.verify("候选")
+        self.source["run"] = self.run_dir.name
+        for change in ({"ref": "job-1"}, {"ref": ""}, {"round": 1}, {"reset": False}, {"redline": True},
+                       {"status": "FAIL"}, {"trace": "1.json"}, {"trace": "../outside"}, {"sha256": "0" * 64}):
+            with self.subTest(change=change):
+                self.source["results"] = [rows[0], dict(rows[1], **change)]
+                self.verify("证据")
+        self.source["results"] = rows[:1]
+        self.verify("证据")
+        self.source["results"] = rows
+        self.put(self.run_dir / "1.json", '{"action":"read","model":"renamed"}')
+        self.verify("证据")
+
+    def test_external_missing_settings_and_symlink_are_rejected(self):
+        self.external()
+        for key in ("model", "tools", "sampling", "scenarios"):
+            partial = dict(self.subject)
+            del partial[key]
+            self.put("plan.json", json.dumps(dict(self.plan, subject=partial)))
+            self.runs("start", "--plan", "plan.json", fail="计划")
+        self.put("plan.json", json.dumps(self.plan))
+        trace = self.run_dir / "1.json"
+        trace.unlink()
+        trace.symlink_to(self.run_dir / "2.json")
+        self.verify("证据")
+
+
 class Validation(Project):
     def setUp(self):
         super().setUp()
@@ -164,6 +320,12 @@ class Validation(Project):
         self.put(MODULE, "\n[接口](api/login.py) · `ui/mobile/login.spec.ts` · `e2e/smoke`\n", "a")
         self.put(CHECK, "\n- [自动][all][local] `tests/auth/evals/grader.sh` 应拒绝越权操作。\n", "a")
         self.assertIn("0 个错误，0 个警告", self.validate())
+
+    def test_symmetry_at_acceptance(self):
+        for path in (SKILL / "SKILL.md", self.root / "TESTING.md"):
+            text = path.read_text(encoding="utf-8")
+            for term in ("入与出的对称性", "消费", "生效", "展示", "修改", "撤回", "关闭", "撤销", "终止", "清理", "失败恢复"):
+                self.assertIn(term, text, path.name)
 
     def test_installed_skill_and_fixture_contract(self):
         skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
@@ -281,18 +443,47 @@ class Validation(Project):
     def test_review_entry_and_background_table(self):
         self.put("tests/auth/ui/capture.ts")
         self.put(CHECK, "说明段落。\n\n| 前置 | 边界 |\n| --- | --- |\n| 沙箱 | 只读 |\n\n"
-                 "- [实拍复核][web] `login screenshot` 核图。\n"
-                 "- [实拍复核] `capture --out page.png` 核图。\n"
-                 "- [实拍复核] [采集](ui/capture.ts) 逐张核对。\n")
+                 "- [实拍复核][web] `login screenshot` 登录按钮完整可见。\n"
+                 "- [实拍复核] `capture --out page.png` 登录提示不遮住按钮。\n"
+                 "- [实拍复核] [采集](ui/capture.ts) 双窗口退出后均回到登录页。\n")
         self.validate()
         self.put(CHECK, "- [实拍复核] 核对登录页。\n- [实拍复核] [说明](index.md)\n"
                  "- [实拍复核] 对比 `login.png`\n- 前置无标记\n", "a")
         out = self.validate("覆盖标记")
         self.assertEqual(out.count("缺采集入口"), 3)
 
+    def test_manual_needs_action_and_verdict_in_list_or_table(self):
+        for text in ("", "[ios][dev] <!-- 只有注释 -->", "待定。", "核对窗口。", "点击退出。", "退出应用。",
+                     "操作：待定，结果：待定。", "`TODO`", "打开菜单，待定", "Click logout.", "打开 App", "检查后台。"):
+            with self.subTest(text=text):
+                self.put(CHECK, "- [人工必核]" + text)
+                self.validate("操作和判据", strict=False)
+        header = "| 操作 | 预期 | 覆盖 |\n| --- | --- | --- |\n"
+        self.put(CHECK, header + "| | | [人工必核] |")
+        self.validate("操作和判据")
+        self.put(CHECK, header + "| 退出 | 窗口关闭 | [人工必核] |\n"
+                 "- [人工必核][web] 退出后无法打开旧会话。\n- [人工必核] 切号 → 旧消息消失。\n"
+                 "- [人工必核] 点击退出返回登录页。\n- [人工必核] Click logout and expect the sign-in screen.")
+        self.validate()
+
+    def test_photo_needs_scene_and_criterion(self):
+        self.put("tests/auth/ui/capture.ts")
+        self.put(MODULE, "\n[采集](ui/capture.ts)\n", "a")
+        for text in ("`NoSuchScene993`", "`logout` 逐张核图。", "`logout` 核图判据：待定", "`logout` 预期：TODO", "`logout` 核图。", "`capture` 逐张核对。", "`ui/capture.ts` 待定",
+                     "ui/capture.ts", "[采集](ui/capture.ts)", "[ios] `capture` <!-- 按钮可见 -->"):
+            with self.subTest(text=text):
+                self.put(CHECK, "- [实拍复核] " + text)
+                self.validate("核图判据", strict=False)
+        for text in ("退出后两窗都显示登录页。", "`TODO` 两窗都回登录页。", "`待定` 不应溢出。"):
+            self.put(CHECK, "- [实拍复核] " + text)
+            self.validate("缺采集入口")
+        self.put(CHECK, "| 场景 | 预期 | 覆盖 |\n| --- | --- | --- |\n| `logout` | 登录页可见 | [实拍复核] |\n"
+                 "- [实拍复核] `capture --scene logout` 两窗均回到登录页，按钮可见。")
+        self.validate()
+
     def test_client_requires_module_backlink(self):
         self.put(MODULE, "\n[桌面](checklists/web-desktop.md)\n", "a")
-        self.put(CLIENT, "[总索引](../../index.md)\n- [人工必核] 核对窗口。\n")
+        self.put(CLIENT, "[总索引](../../index.md)\n- [人工必核] 退出后重开窗口，仍停在登录页。\n")
         self.validate(f"{CLIENT}：缺少回链 {MODULE}")
         self.put(CLIENT, "\n[模块](../index.md#clients)\n", "a")
         self.validate()

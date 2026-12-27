@@ -7,6 +7,7 @@
 - [自动] `TestSession/Valid` 有效会话返回所属用户，续期后原有权限不变。
 - [自动] `TestSession/ExpiryBoundary` 到达过期时刻即拒绝，返回未授权且不续期。
 - [自动] `TestSession/RevokedReplay` 回放已撤销会话的重试序列，每次均被拒绝且不新建会话。
+- [自动] `TestSession/UpdateAndWithdraw` 修改会话授权后重开，展示和真实访问一致。撤回后两个窗口都失去访问权，迟到回执不恢复权限。
 - [自动] `TestSession/Latency` 固定本地栈预热后串行校验 1,000 次，P95 不超过 50 ms。
 - [实拍复核] `expired session banner` 自动采集窄屏中英文截图；逐张确认过期提示完整且不遮挡重新登录按钮。
 - [人工必核] 真机退出后使用系统返回手势，确认停留在登录页且不闪现受保护内容。

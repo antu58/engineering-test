@@ -103,10 +103,17 @@ def state(path):
 
 
 def main():
+    sys.dont_write_bytecode = True
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    proof = commands.add_parser("evidence", help="只读核对本次合流、成品或外部评测的独立回执")
+    proof.add_argument("id")
+    proof.add_argument("--plan", required=True, type=Path)
+    proof.add_argument("--source", required=True, type=Path)
     for name in ("init", "verify", "start", "list", "finish", "clean"):
         command = commands.add_parser(name)
+        if name == "start":
+            command.add_argument("--plan", type=Path, help="由受信宿主提前指定应验范围")
         if name in ("finish", "clean"):
             command.add_argument("id")
         if name == "clean":
@@ -116,10 +123,15 @@ def main():
     if args.action in ("init", "verify"):
         print("已验证 /tests/.runs/ 和 tests/**/.local/")
     elif args.action == "start":
+        binding = ""
+        if args.plan:
+            import evidence
+            binding = evidence.plan(args.plan)[1]
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         path = ROOT / f"{stamp}-{uuid4().hex}"
         path.mkdir(mode=0o700, parents=True, exist_ok=False)
-        (path / ACTIVE).touch(exist_ok=False)
+        with (path / ACTIVE).open("x", encoding="ascii") as marker:
+            marker.write(binding)
         print(path.absolute())
     elif args.action == "list":
         if not ROOT.exists():
@@ -134,6 +146,9 @@ def main():
         status = state(path)
         if args.action == "finish" and status == "active":
             (path / ACTIVE).rename(path / DONE)
+        elif args.action == "evidence" and status == "finished":
+            import evidence
+            print(evidence.check(path, path / DONE, args.plan, args.source))
         elif args.action == "clean" and status == "finished":
             if args.yes:
                 shutil.rmtree(path)

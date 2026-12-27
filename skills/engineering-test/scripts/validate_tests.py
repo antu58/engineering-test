@@ -86,6 +86,24 @@ def lines(text):
             yield num, line.strip(), bool(fence)
 
 
+PLACEHOLDERS = {"", "todo", "tbd", "待定", "待补", "待补充"}
+
+
+def review_parts(line):
+    """兼容标记在末列的表格。只能筛空项，场景命中和判据真假交给原生测试与复核人。"""
+    body = LINK.sub("", ITEM.sub("", line))
+    body = re.sub(r"\[[^\]]*\]|`[^`]*`", "", body)
+    body = TOKEN.sub(lambda m: "" if m["path"] else m[0], body)
+    empty = PLACEHOLDERS | {"操作", "步骤", "结果", "预期", "核图判据",
+             "核图", "逐张核图", "逐张核对", "复核", "截图", "确认"}
+    separator = (r"[|，,、；;：:。→]|->|=>|\b(?:then|expect|should|must)\b"
+                 r"|(?<=\w)(?:后(?!台)|时(?!间)|应当|应(?!用)|则|不得|不能|必须|返回|显示)(?=\w)")
+    for part in re.split(separator, body, flags=re.I):
+        part = part.strip(" \t*_-？?！!.…")
+        if part.casefold() not in empty:
+            yield part
+
+
 class Audit:
     def __init__(self):
         self.errors = []
@@ -168,12 +186,18 @@ class Audit:
             marks = MARK.findall(line)
             if len(marks) != 1:
                 self.errors.append(f"{where}：每项须有且仅有一个覆盖标记 [自动] / [实拍复核] / [人工必核]")
-            elif marks[0] in ("自动", "实拍复核"):
+            elif marks[0] == "人工必核":
+                if len(list(review_parts(line))) < 2:
+                    self.errors.append(f"{where}：[人工必核] 请写操作和判据，例如“退出后重开，仍停在登录页”")
+            else:
                 marker = f"[{marks[0]}]"
-                selectors = re.findall(r"`([^`]+)`", line.partition(marker)[2])
+                selectors = re.findall(r"`([^`]+)`", line if table else line.partition(marker)[2])
                 # 仅指向说明或截图不算采集入口。
                 output = r"\S+\.(?:md|png|jpe?g|webp|gif|mp4)"
-                command = any(s.strip() and not re.fullmatch(output, s.strip(), re.I) for s in selectors)
+                command = any(s.strip().casefold() not in PLACEHOLDERS and not re.fullmatch(output, s.strip(), re.I)
+                              for s in selectors)
+                if marks[0] == "实拍复核" and not any(review_parts(line)):
+                    self.errors.append(f"{where}：实拍复核缺核图判据，请说明该场景应看到什么")
                 if not command and not any(p.is_file() and is_script(p) for p in found):
                     missing = "缺采集入口" if marks[0] == "实拍复核" else "缺自动入口"
                     self.errors.append(f"{where}：{marker} {missing}，请写脚本路径或反引号内的命令/原生选择器")

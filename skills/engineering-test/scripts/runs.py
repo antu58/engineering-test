@@ -111,7 +111,7 @@ def main():
     proof.add_argument("--plan", required=True, type=Path)
     origin = proof.add_mutually_exclusive_group(required=True)
     origin.add_argument("--source", type=Path, help="只读对账，不能证明成品实际可用")
-    origin.add_argument("--judge", type=Path, help="运行验收方指定的仓外 Python 成品裁判")
+    origin.add_argument("--judge", type=Path, action="append", help="运行验收方指定的仓外 Python 成品裁判")
     for name in ("init", "verify", "start", "list", "finish", "clean"):
         command = commands.add_parser(name)
         if name == "start":
@@ -121,6 +121,10 @@ def main():
         if name == "clean":
             command.add_argument("--yes", action="store_true", help="确认删除此已结束的运行目录")
     args = parser.parse_args()
+    if args.action == "evidence" and args.judge:
+        if len(args.judge) != 1:
+            proof.error("--judge 只能指定一次")
+        args.judge = args.judge[0]
     verify(args.action == "init")
     if args.action in ("init", "verify"):
         print("已验证 /tests/.runs/ 和 tests/**/.local/")

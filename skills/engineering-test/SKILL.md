@@ -3,7 +3,7 @@ name: engineering-test
 description: Maintain TESTING.md, tests/index.md and checklists by requirement, client and environment; run targeted regressions and release checks, turn bugs into replay tests, evaluate AI trajectories, and isolate local resources and run evidence across stacks.
 license: MIT
 metadata:
-  version: "2.1.2"
+  version: "2.1.3"
   display_name: "工程测试"
   publisher: antu58
 ---

@@ -170,7 +170,9 @@ class Evidence(Project):
         opened = dict(self.row, kind="launch", artifact=good)
         refused = dict(opened, artifact=bad, status="FAIL", reason="assertion", ref="job-2")
         self.collect([opened, refused])
-        self.assertIn("未独立实开", self.verify())
+        receipt = self.verify()
+        self.assertTrue(receipt.startswith("仅核对回执，未启动裁判，不可移交"))
+        self.assertNotIn("独立实开", receipt)
         for rows in ([opened], [dict(opened, kind="screenshot"), refused], [opened, dict(refused, status="PASS")],
                      [dict(opened, skipped=1), refused], [opened, dict(refused, reason="timeout")],
                      [opened, dict(refused, case="crash")], [dict(opened, artifact="c" * 64), refused],
@@ -217,6 +219,9 @@ class Evidence(Project):
         inspect("目标断言")
         local = self.put("judge.py", judge.read_text())
         inspect("仓外", local)
+        alias = self.home / "PROJECT" / local.name
+        if alias.exists():  # 大小写不敏感卷
+            inspect("仓外", alias)
         inspect("仓外", "judge.py")
         impostor = self.home / "link.py"
         impostor.symlink_to(local)
@@ -225,7 +230,11 @@ class Evidence(Project):
         inspect("候选")
         self.subject["candidate"] = digest(release)
         self.collect([])
-        self.assertIn("独立实开", inspect())
+        self.assertTrue(inspect().startswith("独立实开成品"))
+        other = self.put("../other.py", "from pathlib import Path\nPath('started').touch()\n").resolve()
+        self.runs("evidence", self.run_dir.name, "--plan", "plan.json",
+                  "--judge", judge, "--judge", other, fail="--judge")
+        self.assertFalse((self.home / "started").exists())
         self.put("../judge.py", "raise SystemExit(1)")
         inspect("裁判")
 

@@ -108,7 +108,7 @@ def check(folder, marker, expected, source, judge=None):
     else:
         # 不从项目、计划或回执取命令。只给验收方运行 ID，不把期望答案交给它。
         if (stage != "package" or not judge.is_absolute() or judge.resolve() != judge
-                or judge.is_relative_to(Path.cwd())
+                or any(parent.samefile(Path.cwd()) for parent in judge.parents)
                 or judge.suffix != ".py" or not judge.is_file() or judge.stat().st_nlink != 1):
             raise ValueError("仅成品可指定仓外独立 Python 裁判绝对路径")
         result = subprocess.run([sys.executable, "-I", "-B", judge, folder.name], cwd=judge.parent,
@@ -151,5 +151,5 @@ def check(folder, marker, expected, source, judge=None):
     if not package:
         return "合流组合证据相符"
     if judge is None:
-        return "仅核对回执，未独立实开，不可移交。回执所列成品实开与坏包拒绝证据相符"
+        return "仅核对回执，未启动裁判，不可移交。回执所列成品实开与坏包拒绝证据相符"
     return "独立实开成品，已知坏包被目标断言拒绝"

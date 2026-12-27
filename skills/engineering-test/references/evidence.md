@@ -9,7 +9,11 @@ ID=${RUN_DIR##*/}
 # 宿主实跑并保留原退出码。在 finally 中待所有写入结束，再执行以下两步。
 runs finish "$ID" || exit 1
 runs evidence "$ID" --plan "$PLAN" --source "$RUN_DIR/source.json"  # 只读对账
-# 成品验收改用下行，仅在已获准实开且验收方确认裁判可信时运行
+```
+
+成品验收只在已获准实开且验收方确认裁判可信时，用下行代替最后一步。
+
+```sh
 runs evidence "$ID" --plan "$PLAN" --judge "$TRUSTED_JUDGE"
 ```
 

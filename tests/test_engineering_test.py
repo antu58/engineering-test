@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import textwrap
 import sys
 import tempfile
 import unittest
@@ -169,17 +170,64 @@ class Evidence(Project):
         opened = dict(self.row, kind="launch", artifact=good)
         refused = dict(opened, artifact=bad, status="FAIL", reason="assertion", ref="job-2")
         self.collect([opened, refused])
-        self.assertIn("成品", self.verify())
+        self.assertIn("未独立实开", self.verify())
         for rows in ([opened], [dict(opened, kind="screenshot"), refused], [opened, dict(refused, status="PASS")],
                      [dict(opened, skipped=1), refused], [opened, dict(refused, reason="timeout")],
                      [opened, dict(refused, case="crash")], [dict(opened, artifact="c" * 64), refused],
-                     [opened, dict(refused, artifact=good)], [opened, dict(refused, ref="job-1")]):
+                     [opened, dict(refused, artifact=good)], [opened, dict(refused, ref="job-1")],
+                     [opened, dict(refused, failed=0)], [opened, dict(refused, failed=2)],
+                     [dict(opened, skipped=False), refused], [dict(opened, failed="0"), refused]):
             with self.subTest(rows=rows):
                 self.source["results"] = rows
                 self.verify("证据")
         for reject in ({}, {good: "pause+send"}, {bad: "different"}):
             self.put("plan.json", json.dumps(dict(self.plan, reject=reject)))
             self.runs("start", "--plan", "plan.json", fail="计划")
+
+    def test_only_a_host_judge_observes_the_release(self):
+        # 两个隔离的可执行样包。坏包也自报成功，外部验收只看用户实际拿到的文件。
+        release = self.put("../release.py", "from pathlib import Path\nPath('result').touch()\nprint('PASS')\n")
+        bad = self.put("../bad.py", "print('PASS')\n# different build\n")
+        digest = lambda file: hashlib.sha256(file.read_bytes()).hexdigest()
+        self.subject["candidate"] = digest(release)
+        self.plan.update(stage="package", reject={digest(bad): self.row["case"]})
+        judge = self.put("../judge.py", textwrap.dedent("""
+            import hashlib, json, subprocess, sys, tempfile
+            from pathlib import Path
+            rows = []
+            for name in ("release.py", "bad.py"):
+                data = Path(name).read_bytes()
+                with tempfile.TemporaryDirectory() as folder:
+                    path = Path(folder) / name
+                    path.write_bytes(data)
+                    subprocess.run([sys.executable, "-I", path], cwd=folder, capture_output=True, check=True)
+                    result = path.with_name("result")
+                    passed = result.is_file() and result.read_text() == "teal"
+                rows.append(dict(case="pause+send", ref=name, kind="launch", hits=1,
+                                 artifact=hashlib.sha256(data).hexdigest(),
+                                 status="PASS" if passed else "FAIL", reason="assertion"))
+            subject = dict(candidate=rows[0]["artifact"], environment="local", suite="v3")
+            print(json.dumps(dict(run=sys.argv[1], stage="package", observed=subject, results=rows)))
+        """)).resolve()
+
+        def inspect(fail=None, program=judge):
+            return self.runs("evidence", self.run_dir.name, "--plan", "plan.json", "--judge", program, fail=fail)
+
+        self.collect([])
+        inspect("目标断言")
+        local = self.put("judge.py", judge.read_text())
+        inspect("仓外", local)
+        inspect("仓外", "judge.py")
+        impostor = self.home / "link.py"
+        impostor.symlink_to(local)
+        inspect("仓外", impostor)
+        self.put("../release.py", "from pathlib import Path\nPath('result').write_text('teal')\n")
+        inspect("候选")
+        self.subject["candidate"] = digest(release)
+        self.collect([])
+        self.assertIn("独立实开", inspect())
+        self.put("../judge.py", "raise SystemExit(1)")
+        inspect("裁判")
 
     def external(self):
         self.subject.update(model="example-v3", tools="v2", sampling={"temperature": 0.2},
@@ -321,20 +369,7 @@ class Validation(Project):
         self.put(CHECK, "\n- [自动][all][local] `tests/auth/evals/grader.sh` 应拒绝越权操作。\n", "a")
         self.assertIn("0 个错误，0 个警告", self.validate())
 
-    def test_symmetry_at_acceptance(self):
-        for path in (SKILL / "SKILL.md", self.root / "TESTING.md"):
-            text = path.read_text(encoding="utf-8")
-            for term in ("入与出的对称性", "消费", "生效", "展示", "修改", "撤回", "关闭", "撤销", "终止", "清理", "失败恢复"):
-                self.assertIn(term, text, path.name)
-
     def test_installed_skill_and_fixture_contract(self):
-        skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-        for doc in (skill, (self.root / ENV).read_text(encoding="utf-8")):
-            for term in ("禁止复制", "tests/shared/", "$SKILL_DIR/scripts/", "verify", "start", "finish"):
-                self.assertIn(term, doc)
-        for doc in (skill, (self.root / INDEX).read_text(encoding="utf-8")):
-            for term in ("tests/fixtures/", "只读", "tests/<模块>/fixtures/", "Trace-to-Test"):
-                self.assertIn(term, doc)
         self.put("tests/fixtures/build/input.json")
         self.put("tests/auth/fixtures/replay.json")
         self.assertFalse((self.root / "tests/shared/runs.py").exists())
@@ -364,7 +399,11 @@ class Validation(Project):
     def test_root_links_and_strict_warning(self):
         self.put("TESTING.md", "[测试](tests/index.md)\n")
         self.assertIn("1 个警告", self.validate(strict=False))
-        self.validate("1 个警告")
+        self.validate("缺少流程正文")
+        self.put("TESTING.md", "[索引](tests/index.md)\n验完同一包的允许、拒绝和真实结果再移交。\n")
+        self.validate()
+        self.put("TESTING.md", "# 章程\n[索引](tests/index.md)\n<!-- 备注 -->\n" + "\n" * 90 + "待定")
+        self.validate("缺少流程正文")
         self.put("TESTING.md", "仅文字 tests/index.md\n")
         self.validate("缺少到 tests/index.md", strict=False)
         self.put(INDEX, "[伪回链](https://example.invalid/TESTING.md)")

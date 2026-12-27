@@ -106,10 +106,12 @@ def main():
     sys.dont_write_bytecode = True
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    proof = commands.add_parser("evidence", help="只读核对本次合流、成品或外部评测的独立回执")
+    proof = commands.add_parser("evidence", allow_abbrev=False, help="核对已有回执，或显式调用独立成品裁判")
     proof.add_argument("id")
     proof.add_argument("--plan", required=True, type=Path)
-    proof.add_argument("--source", required=True, type=Path)
+    origin = proof.add_mutually_exclusive_group(required=True)
+    origin.add_argument("--source", type=Path, help="只读对账，不能证明成品实际可用")
+    origin.add_argument("--judge", type=Path, help="运行验收方指定的仓外 Python 成品裁判")
     for name in ("init", "verify", "start", "list", "finish", "clean"):
         command = commands.add_parser(name)
         if name == "start":
@@ -148,7 +150,7 @@ def main():
             (path / ACTIVE).rename(path / DONE)
         elif args.action == "evidence" and status == "finished":
             import evidence
-            print(evidence.check(path, path / DONE, args.plan, args.source))
+            print(evidence.check(path, path / DONE, args.plan, args.source, args.judge))
         elif args.action == "clean" and status == "finished":
             if args.yes:
                 shutil.rmtree(path)

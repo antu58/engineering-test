@@ -1,8 +1,11 @@
-"""只对账受信宿主的计划和实测回执。不启动项目、不解析原始对话、不签发部署许可。"""
+"""比对受信宿主计划和回执。只有显式指定的仓外裁判可实开成品。"""
 
 import hashlib
 import json
 import re
+from pathlib import Path
+import subprocess
+import sys
 
 DIGEST = re.compile("[0-9a-f]{64}")
 
@@ -11,16 +14,13 @@ def label(value):
     return isinstance(value, str) and value.strip() and value == value.strip()
 
 
-def load(path):
+def decode(data):
     def unique(pairs):
         data = dict(pairs)
         if len(data) != len(pairs):
             raise ValueError("证据或计划存在重复字段")
         return data
 
-    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
-        raise ValueError("证据和计划须为独立普通文件")
-    data = path.read_bytes()
     try:
         doc = json.loads(data, object_pairs_hook=unique)
         json.dumps(doc, allow_nan=False)
@@ -28,7 +28,14 @@ def load(path):
         raise ValueError("证据或计划不是有效的唯一键 JSON") from exc
     if not isinstance(doc, dict):
         raise ValueError("证据和计划须为 JSON 对象")
-    return doc, hashlib.sha256(data).hexdigest()
+    return doc
+
+
+def load(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise ValueError("证据和计划须为独立普通文件")
+    data = path.read_bytes()
+    return decode(data), hashlib.sha256(data).hexdigest()
 
 
 def plan(path):
@@ -91,12 +98,24 @@ def external(folder, spec, rows, plan_digest):
     return f"独立采集证据相符，pass^{k} = {len(cases) - len(failed)}/{len(cases)}"
 
 
-def check(folder, marker, expected, source):
+def check(folder, marker, expected, source, judge=None):
     spec, digest = plan(expected)
     if marker.stat().st_nlink != 1 or marker.read_text(encoding="ascii") != digest:
         raise ValueError("缺少事前计划或计划已变更")
-    receipt, _ = load(source)
     stage = spec["stage"]
+    if judge is None:
+        receipt, _ = load(source)
+    else:
+        # 不从项目、计划或回执取命令。只给验收方运行 ID，不把期望答案交给它。
+        if (stage != "package" or not judge.is_absolute() or judge.resolve() != judge
+                or judge.is_relative_to(Path.cwd())
+                or judge.suffix != ".py" or not judge.is_file() or judge.stat().st_nlink != 1):
+            raise ValueError("仅成品可指定仓外独立 Python 裁判绝对路径")
+        result = subprocess.run([sys.executable, "-I", "-B", judge, folder.name], cwd=judge.parent,
+                                stdin=subprocess.DEVNULL, capture_output=True)
+        if result.returncode:
+            raise ValueError("独立裁判实开失败")
+        receipt = decode(result.stdout)
     if (receipt.get("run") != folder.name or receipt.get("stage") != stage
             or json.dumps(receipt.get("observed"), sort_keys=True) != json.dumps(spec["subject"], sort_keys=True)):
         raise ValueError("本次候选、阶段、环境、断言或采集配置与事前计划不符")
@@ -104,8 +123,14 @@ def check(folder, marker, expected, source):
     if not (isinstance(rows, list) and rows and all(isinstance(r, dict) and label(r.get("ref")) for r in rows)
             and len({r["ref"] for r in rows}) == len(rows)):
         raise ValueError("证据为空或独立运行引用缺失、重复")
-    if any(r.get("skipped", 0) or (r.get("status") == "PASS" and r.get("failed", 0)) for r in rows):
-        raise ValueError("证据含跳过或与原生失败数矛盾")
+    for row in rows:
+        skipped = row.get("skipped", 0)
+        failed = row.get("failed")
+        if (type(skipped) is not int or skipped != 0 or
+                ("failed" in row and (type(failed) is not int or failed < 0
+                                      or bool(failed) != (row.get("status") == "FAIL")
+                                      or type(row.get("hits")) is int and failed > row["hits"]))):
+            raise ValueError("证据含跳过或与原生失败数矛盾")
     if stage == "external":
         return external(folder, spec, rows, digest)
     package = stage == "package"
@@ -123,4 +148,8 @@ def check(folder, marker, expected, source):
             raise ValueError("证据重复、零命中、实测方式或目标断言结果不符")
     if required:
         raise ValueError(f"缺少 {len(required)} 项证据")
-    return "成品实开与坏包拒绝证据相符" if package else "合流组合证据相符"
+    if not package:
+        return "合流组合证据相符"
+    if judge is None:
+        return "仅核对回执，未独立实开，不可移交。回执所列成品实开与坏包拒绝证据相符"
+    return "独立实开成品，已知坏包被目标断言拒绝"

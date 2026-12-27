@@ -164,8 +164,9 @@ class Audit:
             self.errors.append(f"缺少普通文件或经过软链：{doc}")
             return refs
         text = doc.read_text(encoding="utf-8-sig")
-        if doc == CHARTER and not 80 <= len(text.splitlines()) <= 150:
-            self.warnings.append("TESTING.md 建议保持 80–150 行，只放流程和目录导航")
+        if doc == CHARTER and not any(not code and not line.startswith("#") and any(review_parts(line))
+                                      for _, line, code in lines(text)):
+            self.warnings.append("TESTING.md 缺少流程正文")
         items = 0
         table = None
         for num, line, code in lines(text):

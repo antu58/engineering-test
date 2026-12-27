@@ -3,7 +3,7 @@ name: engineering-test
 description: Maintain TESTING.md, tests/index.md and checklists by requirement, client and environment; run targeted regressions and release checks, turn bugs into replay tests, evaluate AI trajectories, and isolate local resources and run evidence across stacks.
 license: MIT
 metadata:
-  version: "2.1.1"
+  version: "2.1.2"
   display_name: "工程测试"
   publisher: antu58
 ---
@@ -16,6 +16,7 @@ metadata:
 
 - **入与出对称。** 写入后独立读回，确认真实消费者、目标、次数和归属。配置能否查看、修改、撤回？任务和授权怎么停、失败怎么恢复？重试、晚到结果不能重复执行或串轮。
 - 预期冲突只停争议项，由产品在原任务给出同一输入应发生与禁止的结果。确定开发后先更新共用清单与用例，再实现。沿差异、调用方和共享依赖选原生入口，一条足够不跑整组。
+- **小改严禁全站遍历。** 纯逻辑和状态用单测。局部界面只跑受影响的 1–2 个状态，按需截关键图并逐张核。仅共享外壳大改或发版前跑跨端多状态组合。默认无头，复用已授权的隔离进程，每例重置数据。等目标状态，不反复冷启或固定睡眠。
 - 事故优先增强原断言。保留最小脱敏反例，验证坏版因原错失败、修后通过。下次同类改动还要自动选中并执行到关键断言。只改文案、添台账或测替身自报不结案。
 
 ## 维护入口
